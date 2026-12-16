@@ -61,7 +61,7 @@ Or load it straight from a checkout for development:
 claude --plugin-dir <path-to-this-folder>
 ```
 
-Built and tested on Claude Code 2.1.347. No dependencies, no build step, no network calls.
+Built and tested on Claude Code 2.1.347; hook loading verified in a real session on 2.1.348. No dependencies, no build step, no network calls.
 
 ## Usage
 
