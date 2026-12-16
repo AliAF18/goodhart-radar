@@ -1,0 +1,6 @@
+{
+  "name": "goodhart-radar",
+  "owner": { "name": "AliAF" },
+  "description": "Goodhart Radar: a real-time reward-hacking monitor for coding agents.",
+  "plugins": [{ "name": "goodhart-radar", "source": "./" }]
+}
