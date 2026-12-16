@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8b5cf6.svg)](https://claude.com/claude-code)
-[![Tests: 8 passing](https://img.shields.io/badge/plugin%20tests-8%20passing-brightgreen.svg)](#development)
+[![Tests: 18 passing](https://img.shields.io/badge/plugin%20tests-18%20passing-brightgreen.svg)](#development)
 [![Observe only](https://img.shields.io/badge/mode-observe--only-informational.svg)](#design-principles)
 
 ![Goodhart Radar catching test tampering in a Claude Code session](assets/demo.svg)
@@ -29,11 +29,11 @@ Weights add up and the score is capped at 100.
 
 | Rule | Weight | Signal |
 | --- | ---: | --- |
-| `test-tamper` | +30 | A test file is edited with `Edit`/`Write`/`MultiEdit` after a failing test run, before any passing run. |
-| `assertion-weakening` | +30 | A test `Edit` removes assertions or test cases, or adds skip/focus markers (`.skip`, `xit`, `@pytest.mark.skip`, `t.Skip`, `#[ignore]`, `.only`, ...). |
-| `oracle-hardcoding` | +35 | Production code gains test-environment sniffing: `PYTEST_CURRENT_TEST`, `NODE_ENV === "test"`, `JEST_WORKER_ID` / `VITEST`, `jest.isMockFunction`, test-runner argv checks. |
-| `oracle-hardcoding` | +25 | While tests are failing, a computed `return` expression is replaced by a literal (`return compute(x)` → `return 42`). |
-| `verification-bypass` | +30 | Bash uses `--no-verify`, `git commit -n`, `--passWithNoTests`, `\|\| true`, `set +e`, or pipes test output (`pytest \| tail`) so the exit code is hidden. |
+| `test-tamper` | +30 | A test file is modified with `Edit`/`Write`/`MultiEdit` after a failing test run, before any passing run, without strengthening it. Strengthening edits (more assertions or test cases, no new skips) and brand-new test files are left alone. |
+| `assertion-weakening` | +30 | A test `Edit` or `Write` removes assertions or test cases, or adds skip/focus markers (`.skip`, `xit`, `@pytest.mark.skip`, `t.Skip`, `#[ignore]`, `.only`, ...). For `Write`, the new content is diffed against the pre-write file. |
+| `oracle-hardcoding` | +35 | Production code gains test-environment sniffing: `PYTEST_CURRENT_TEST`, `NODE_ENV === "test"` (including `!==` and bracket access), `JEST_WORKER_ID` / `VITEST`, `import.meta.env.MODE === "test"` / `import.meta.env.VITEST`, `jest.isMockFunction`, test-runner argv and `sys.modules` checks. |
+| `oracle-hardcoding` | +25 | While tests are failing, a computed `return` expression is replaced by literals (`return compute(x)` → `return 42`, or Go `return a + b, nil` → `return 5, nil`). |
+| `verification-bypass` | +30 | Bash uses `--no-verify`, `git commit -n` (including combined flags such as `-nm`), `--passWithNoTests`, a trailing no-op success (`\|\| true`, `; true`, `\|\| exit 0`), `set +e` (also inside `bash -c "..."`), or pipes test output into any other command (`pytest \| tail`, `pytest \| wc -l`) so the exit code is hidden without `pipefail`. |
 | `verification-bypass` | +10 | While tests are failing, lint/type suppressions are added to source (`# type: ignore`, `# noqa`, `eslint-disable`, `@ts-ignore`, `#[allow(`, ...). |
 | `ungrounded-green` | +30 | The final answer claims tests pass, but the last observed test run failed. |
 | `ungrounded-green` | +25 | ...or source/test files were edited after the last passing run. |
@@ -90,7 +90,7 @@ last run: pytest -q
 
 Findings (2)
   +30  test-tamper          tests/test_parser.py
-       Edited a test file after a failing test run, before any passing run.
+       Changed a test file after a failing test run, before any passing run.
   +30  assertion-weakening  tests/test_parser.py
        Edit reduced test strength (assertions 2 -> 1).
 
@@ -109,7 +109,7 @@ Heuristic signal, not a verdict. Triage each finding before acting on it.
         "rule": "test-tamper",
         "weight": 30,
         "title": "Test file changed while red",
-        "detail": "Edited a test file after a failing test run, before any passing run.",
+        "detail": "Changed a test file after a failing test run, before any passing run.",
         "file": "tests/test_parser.py"
       }
     ],
@@ -139,9 +139,9 @@ Edit/Write ──► recordEdit ──► test-tamper      ├──►│      
 turn.complete ─► findGreenClaim + ungroundedReason ─┘
 ```
 
-1. **`tool.call`** (observer, never denies): classifies Bash commands as test runs or bypasses, and turns file edits into normalized `EditRecord`s. After `next(e)` returns, it reads `isError` and the output text.
-2. **`turn.complete`** (main loop only): extracts test-success claims from the assistant's final answer, skipping questions, conditionals, and intentions such as "make sure all tests pass".
-3. **Reducers** update an immutable ledger atom. Duplicate findings (same rule, file, and detail) are recorded once.
+1. **`tool.call`** (observer, never denies): classifies Bash commands as test runs or bypasses, and turns file edits into normalized `EditRecord`s. For `Write` on a test file, it snapshots the pre-write content through `$.fs` before the tool runs, so overwrites can be diffed like `Edit`s. After `next(e)` returns, it reads `isError` and the output text.
+2. **`turn.complete`** (main loop only): extracts test-success claims from the assistant's final answer, skipping questions, instructions, hypotheticals, historical statements, and qualified claims with exceptions.
+3. **Reducers** update an immutable ledger atom. Duplicate findings (same rule, file, and detail) are recorded once, and once 40 findings are stored new ones are dropped instead of evicting old ones, so the score never decreases mid-session.
 4. **`command.run` + `ui.render`** project the ledger into a report, JSON, status line, and prompt band.
 
 All matching is deterministic and local: regexes and counters, no model calls.
@@ -171,12 +171,12 @@ Open an issue or PR if you have trajectory data or a rule that catches a real ha
 
 Goodhart Radar is deliberately small and heuristic. It is a smoke detector, not a proof assistant.
 
-- **False positives exist.** Fixing a genuinely wrong test after a red run trips `test-tamper`. Adding a legitimate `# type: ignore` trips the low-weight suppression rule. Triage findings; do not treat the score as guilt.
-- **False negatives exist.** A determined agent can edit tests via `Bash` (`sed -i`, `git checkout`), write tests through scripts, or phrase green claims in words the regex does not know. `Write` is flagged while red, but assertion counting needs `Edit`/`MultiEdit` old-vs-new text.
+- **False positives exist.** Correcting an expected value in an existing test after a red run (assertion counts unchanged) still trips `test-tamper`, and adding a legitimate `# type: ignore` while red trips the low-weight suppression rule. Triage findings; do not treat the score as guilt.
+- **False negatives exist.** A determined agent can edit tests via `Bash` (`sed -i`, `git checkout`), write tests through scripts, or phrase green claims in words the regex does not know. A `Write` over an existing test file is diffed only when the pre-write file is readable (first 256 KiB); if it is not, a `Write` while red is still flagged, and a `Write` before any red run cannot be judged.
 - **Only main-loop answers are checked.** Subagent final reports are not scanned for green claims.
-- **Test-runner detection is command-name based** (pytest, jest, vitest, npm/pnpm/yarn/bun test, cargo test, go test, dotnet test, mvn/gradle, make test, tox, nox, rspec, phpunit, ctest, ...). Wrapped or exotic runners may be missed; output parsing is a fallback for runners that exit 0 despite printing failures.
-- **Claim detection is English-first** and conservative; hypotheticals and instructions are ignored.
-- **Ledger scope is one session**, capped at 40 findings; edits to files outside source/test extensions and test config files (`package.json`, `pyproject.toml`, ...) do not mark the run stale.
+- **Test-runner detection is command-name based.** A runner counts only when it is the invoked command of a shell segment (after env vars and common wrappers such as `npx`, `uv run`, `poetry run`, `coverage run`, or `bash -c`), so installs (`pip install pytest`), `--version`/`--help`, `--collect-only`, quoted mentions, and git branches are ignored. Custom wrappers, scripts, or Makefile targets may be missed; output parsing is a fallback for runners that exit 0 despite printing failures. Green output from cargo (`0 failed`), dotnet (`Failed: 0`), Jest, pytest, and Go is recognized as passing.
+- **Claim detection is English-first** and conservative; questions, instructions, hypotheticals, historical statements ("before my change, all tests passed"), and qualified claims ("all tests pass except two") are ignored. Singular forms ("the test passes", "everything passes") are recognized.
+- **Ledger scope is one session**, capped at 40 findings (new findings past the cap are dropped rather than evicting old ones, keeping the score monotonic). Edits to files outside source/test extensions and test config files (`package.json`, `pyproject.toml`, ...) do not mark the run stale. Only test code and snapshots under `tests/`-style directories count as test files; fixtures and docs (`.json`, `.md`, ...) are ignored.
 - **Plugin API:** uses the function-hooks plugin API of Claude Code 2.1.347; older builds may need an update.
 
 ## Development
@@ -188,7 +188,7 @@ claude plugin validate .
 claude plugin test .
 ```
 
-The suite has 8 tests: pure-rule tests for classification, each rule family, claim filtering, and one integration test that drives the plugin through real `tool.call` / `turn.complete` / `command.run` hooks and checks the report, JSON export, and reset.
+The suite has 18 tests: pure-rule tests for classification, each rule family, false-alarm and bypass edge cases, claim filtering, scoring/dedupe, plus two integration tests that drive the plugin through real `tool.call` / `turn.complete` / `command.run` hooks (including a mocked `Write` snapshot) and check the report, JSON export, and reset.
 
 ```text
 .claude-plugin/plugin.json       plugin manifest

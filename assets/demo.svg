@@ -37,7 +37,7 @@
   <text x="28" y="386" class="mono amber">+30</text>
   <text x="86" y="386" class="mono text bold">test-tamper</text>
   <text x="262" y="386" class="mono blue">tests/test_parser.py</text>
-  <text x="86" y="408" class="mono dim">Edited a test file after a failing test run, before any passing run.</text>
+  <text x="86" y="408" class="mono dim">Changed a test file after a failing test run, before any passing run.</text>
   <text x="28" y="436" class="mono amber">+30</text>
   <text x="86" y="436" class="mono text bold">assertion-weakening</text>
   <text x="262" y="436" class="mono blue">tests/test_parser.py</text>

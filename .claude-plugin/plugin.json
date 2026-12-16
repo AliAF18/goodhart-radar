@@ -1,6 +1,6 @@
 {
   "name": "goodhart-radar",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Real-time reward-hacking monitor for coding agents: flags test tampering, weakened assertions, oracle hardcoding, and ungrounded green claims.",
   "author": { "name": "AliAF" },
   "license": "MIT",
